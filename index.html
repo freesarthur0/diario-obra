@@ -132,8 +132,7 @@ const tagCobr = c => c ? `<span class="tag t-cobrado">Cobrado</span>` : `<span c
 
 const S = { session:null, perfil:null, clientes:[], perfis:[], tecnicos:[], fila:[], aba:null, voltar:null,
   filtros:{ cliente:'', status:'', cobranca:'', tecnico:'', de:'', ate:'' },
-  rel:{ cliente:'', status:'aprovado', cobranca:'a_cobrar', de:'', ate:'' },
-  tec:{ id:null, busca:'', cliente:'', status:'', de:'', ate:'' } };
+  rel:{ cliente:'', status:'aprovado', cobranca:'a_cobrar', de:'', ate:'' } };
 const ehAdmin = () => S.perfil?.papel === 'admin';
 const app = $('#app');
 
@@ -243,7 +242,7 @@ function telaAguardando(){
 /* ================== ESTRUTURA ================== */
 function montarShell(){
   const abas = ehAdmin()
-    ? [['diarios','Diários'],['novo','Novo'],['relatorio','Relatório'],['tecnico','Por técnico'],['cadastros','Cadastros']]
+    ? [['diarios','Diários'],['novo','Novo'],['relatorio','Relatório'],['cadastros','Cadastros']]
     : [['novo','Novo diário'],['meus','Meus diários']];
   app.innerHTML = `
     <header class="topo"><div class="marca">Diário de Obra</div>
@@ -264,7 +263,7 @@ function irPara(aba, ...args){
   $$('[data-aba]').forEach(b => b.classList.toggle('ativa', b.dataset.aba === aba));
   window.scrollTo(0,0);
   const c = $('#conteudo'); c.innerHTML = '<div class="vazio">Carregando…</div>';
-  const telas = { novo: telaForm, meus: telaLista, diarios: telaLista, relatorio: telaRelatorio, tecnico: telaTecnico, cadastros: telaCadastros, detalhe: telaDetalhe, editar: telaForm };
+  const telas = { novo: telaForm, meus: telaLista, diarios: telaLista, relatorio: telaRelatorio, cadastros: telaCadastros, detalhe: telaDetalhe, editar: telaForm };
   Promise.resolve(telas[aba](c, ...args)).catch(e => { falha(e); c.innerHTML = '<div class="vazio">Não foi possível carregar.</div>'; });
 }
 
@@ -939,184 +938,6 @@ async function exportarExcel(rows, grupos, tot){
   add('Diários', diarios, [6,11,22,24,7,7,12,12,13,17,8,50,30,11,9,18]);
   add('Materiais', materiais, [10,11,22,8,6,40]);
   XLSX.writeFile(wb, `relatorio-horas-${hoje()}.xlsx`);
-}
-
-/* ================== HORÁRIOS POR TÉCNICO ================== */
-const DIAS_SEM = ['dom','seg','ter','qua','qui','sex','sáb'];
-const diaSem = d => DIAS_SEM[new Date(d + 'T12:00').getDay()];
-const mesRel = (k, ultimo = false) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + k + (ultimo ? 1 : 0)); if (ultimo) d.setDate(0); return d.toLocaleDateString('en-CA'); };
-const nomeTec = id => S.tecnicos.find(t => t.id === id)?.nome || '?';
-
-async function horariosTecnico(T){
-  const rows = (await buscarDiarios({ tecnico:T.id, cliente:T.cliente, status:T.status, de:T.de, ate:T.ate }, 5000))
-    .sort((a, b) => a.data.localeCompare(b.data) || String(a.hora_inicio).localeCompare(String(b.hora_inicio)));
-  // com quem ele estava em cada diário
-  const ids = rows.map(d => d.id), juntos = new Map();
-  for (let i = 0; i < ids.length; i += 200)
-    for (const x of await q(sb.from('diario_tecnicos').select('diario_id,tecnico_id').in('diario_id', ids.slice(i, i+200))))
-      if (x.tecnico_id !== T.id) juntos.set(x.diario_id, [...(juntos.get(x.diario_id) || []), nomeTec(x.tecnico_id)]);
-  rows.forEach(d => d._juntos = (juntos.get(d.id) || []).sort().join(', '));
-  const m = new Map();
-  for (const d of rows) {
-    const g = m.get(d.cliente_id) || { nome:d.cliente_nome, dias:new Set(), min:0 };
-    g.dias.add(d.data); g.min += d.minutos_trabalhados; m.set(d.cliente_id, g);
-  }
-  const grupos = [...m.values()].map(g => ({ ...g, dias:g.dias.size })).sort((a, b) => b.min - a.min);
-  const tot = { min: rows.reduce((a, d) => a + d.minutos_trabalhados, 0), dias: new Set(rows.map(d => d.data)).size, n: rows.length };
-  // total por dia (quando ele foi em mais de um cliente no mesmo dia)
-  const porDia = new Map(); rows.forEach(d => porDia.set(d.data, (porDia.get(d.data) || 0) + d.minutos_trabalhados));
-  const qtdDia = new Map(); rows.forEach(d => qtdDia.set(d.data, (qtdDia.get(d.data) || 0) + 1));
-  return { rows, grupos, tot, porDia, qtdDia };
-}
-function descreverFiltrosTec(T){
-  const cli = S.clientes.find(x => x.id == T.cliente);
-  return [cli ? `Cliente: ${cli.nome}` : 'Todos os clientes', T.status === 'aprovado' ? 'Só aprovados' : 'Todas as situações',
-    T.de || T.ate ? `Período: ${fmtData(T.de) || 'início'} a ${fmtData(T.ate) || 'hoje'}` : 'Todo o período'].join(' · ');
-}
-
-async function telaTecnico(c){
-  const T = S.tec;
-  if (!T.de && !T.ate && !T._iniciado) { T.de = mesRel(0); T._iniciado = true; }
-  c.innerHTML = `
-    <h2>Horários por técnico</h2>
-    <div class="card">
-      <label>Técnico</label>
-      <input id="busca-tec" placeholder="Digite o nome para pesquisar" value="${esc(T.busca)}" autocomplete="off">
-      <div class="chips" id="lista-tec" style="margin-top:.6rem"></div>
-    </div>
-    <div class="card">
-      <div class="filtros" id="tf">
-        <div><label>Cliente</label><select name="cliente"><option value="">Todos</option>${S.clientes.map(x => `<option value="${x.id}" ${T.cliente == x.id ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></div>
-        <div><label>Situação</label><select name="status"><option value="">Todos</option><option value="aprovado" ${T.status === 'aprovado' ? 'selected' : ''}>Só aprovados</option></select></div>
-        <div><label>De</label><input type="date" name="de" value="${T.de}"></div>
-        <div><label>Até</label><input type="date" name="ate" value="${T.ate}"></div>
-      </div>
-      <div class="acoes" style="margin-top:.75rem">
-        <button class="btn" data-per="0">Este mês</button>
-        <button class="btn" data-per="-1">Mês passado</button>
-        <button class="btn" data-per="tudo">Todo o período</button>
-      </div>
-    </div>
-    <div id="res-tec"></div>`;
-
-  const desenharLista = () => {
-    const b = norm(T.busca);
-    const lista = S.tecnicos.filter(t => !b || norm(t.nome).includes(b));
-    $('#lista-tec').innerHTML = lista.length ? lista.map(t => `<button type="button" class="chip ${T.id === t.id ? 'sel' : ''}" data-tec="${t.id}">${esc(t.nome)}${t.ativo ? '' : ' <span class="muted peq">(inativo)</span>'}</button>`).join('')
-      : '<span class="muted peq">Nenhum técnico com esse nome.</span>';
-    $$('#lista-tec [data-tec]').forEach(el => el.onclick = () => { T.id = +el.dataset.tec; desenharLista(); carregar(); });
-  };
-  const busca = $('#busca-tec');
-  busca.oninput = () => { T.busca = busca.value; desenharLista(); };
-  busca.onkeydown = ev => { if (ev.key !== 'Enter') return; ev.preventDefault();
-    const b = $$('#lista-tec [data-tec]'); if (b.length === 1) b[0].click(); };
-  $$('#tf [name]').forEach(el => el.onchange = () => { T[el.name] = el.value; carregar(); });
-  $$('[data-per]').forEach(b => b.onclick = () => {
-    if (b.dataset.per === 'tudo') { T.de = ''; T.ate = ''; } else { T.de = mesRel(+b.dataset.per); T.ate = +b.dataset.per === 0 ? '' : mesRel(+b.dataset.per, true); }
-    $('#tf [name=de]').value = T.de; $('#tf [name=ate]').value = T.ate; carregar();
-  });
-
-  const carregar = async () => {
-    const res = $('#res-tec');
-    if (!T.id) { res.innerHTML = '<div class="vazio">Escolha um técnico para ver os horários dele.</div>'; return; }
-    res.innerHTML = '<div class="vazio">Carregando…</div>';
-    const r = await horariosTecnico(T), { rows, grupos, tot, porDia, qtdDia } = r, nome = nomeTec(T.id);
-    if (!rows.length) { res.innerHTML = `<div class="vazio">Nenhum diário de <b>${esc(nome)}</b> com esses filtros.</div>`; return; }
-    let linhas = '';
-    rows.forEach((d, i) => {
-      const prox = rows[i+1];
-      linhas += `<tr data-id="${d.id}" style="cursor:pointer">
-        <td style="white-space:nowrap">${fmtData(d.data)} <span class="muted peq">${diaSem(d.data)}</span></td>
-        <td>${esc(d.cliente_nome)}</td>
-        <td style="white-space:nowrap">${hhmm(d.hora_inicio)} às ${hhmm(d.hora_fim)}</td>
-        <td style="white-space:nowrap">${d.intervalo_inicio ? `${hhmm(d.intervalo_inicio)} às ${hhmm(d.intervalo_fim)}` : '—'}</td>
-        <td class="n">${fmtMin(d.minutos_trabalhados)}</td>
-        <td>${d._juntos ? esc(d._juntos) : '<span class="muted">sozinho</span>'}</td>
-        <td>${tagStatus(d.status)}</td></tr>`;
-      if (qtdDia.get(d.data) > 1 && (!prox || prox.data !== d.data))
-        linhas += `<tr style="background:var(--pri2)"><td colspan="4"><b>Total do dia ${fmtData(d.data)}</b></td><td class="n"><b>${fmtMin(porDia.get(d.data))}</b></td><td colspan="2"></td></tr>`;
-    });
-    res.innerHTML = `
-      <div class="card">
-        <h3>${esc(nome)}</h3>
-        <p class="muted peq" style="margin-top:-.3rem">${esc(descreverFiltrosTec(T))}</p>
-        <div class="info">
-          <div><span>Total de horas</span><b style="font-size:1.3rem">${fmtMin(tot.min)}</b></div>
-          <div><span>Dias trabalhados</span><b style="font-size:1.3rem">${tot.dias}</b></div>
-          <div><span>Clientes atendidos</span><b style="font-size:1.3rem">${grupos.length}</b></div>
-        </div>
-        <div class="tabela" style="margin-top:1rem"><table>
-          <thead><tr><th>Cliente</th><th class="n">Dias</th><th class="n">Horas</th></tr></thead>
-          <tbody>${grupos.map(g => `<tr><td>${esc(g.nome)}</td><td class="n">${g.dias}</td><td class="n">${fmtMin(g.min)}</td></tr>`).join('')}</tbody>
-          <tfoot><tr><td>Total</td><td class="n">${tot.dias}</td><td class="n">${fmtMin(tot.min)}</td></tr></tfoot>
-        </table></div>
-        <div class="acoes" style="margin-top:1rem">
-          <button class="btn" id="xls-tec">Exportar Excel</button>
-          <button class="btn" id="pdf-tec">Baixar PDF</button>
-        </div>
-      </div>
-      <div class="card"><h3>Dia a dia</h3>
-        <p class="muted peq" style="margin-top:-.3rem">As horas são as dele. Se foi junto com outro técnico, o horário é o mesmo do diário e aparece com quem ele estava.</p>
-        <div class="tabela"><table class="larga">
-          <thead><tr><th>Data</th><th>Cliente</th><th>Horário</th><th>Intervalo</th><th class="n">Horas</th><th>Junto com</th><th>Situação</th></tr></thead>
-          <tbody>${linhas}</tbody>
-          <tfoot><tr><td colspan="4">Total</td><td class="n">${fmtMin(tot.min)}</td><td colspan="2"></td></tr></tfoot>
-        </table></div>
-      </div>`;
-    $$('#res-tec tr[data-id]').forEach(tr => tr.onclick = () => irPara('detalhe', +tr.dataset.id));
-    $('#xls-tec').onclick = () => exportarExcelTecnico(nome, r).catch(falha);
-    $('#pdf-tec').onclick = async ev => { ev.target.disabled = true; try { await pdfTecnico(nome, r); } catch (e) { falha(e); } ev.target.disabled = false; };
-  };
-  desenharLista();
-  await carregar();
-}
-
-async function exportarExcelTecnico(nome, { rows, grupos, tot }){
-  toast('Gerando planilha…');
-  await carregarScript(XLSX_JS, () => window.XLSX);
-  const h = m => Math.round(m / 60 * 100) / 100;
-  const dia = [['Data','Dia','Cliente','Início','Fim','Intervalo','Horas (h:mm)','Horas (decimal)','Junto com','Serviço executado','Situação'],
-    ...rows.map(d => [fmtData(d.data), diaSem(d.data), d.cliente_nome, hhmm(d.hora_inicio), hhmm(d.hora_fim),
-      d.intervalo_inicio ? `${hhmm(d.intervalo_inicio)}–${hhmm(d.intervalo_fim)}` : '', fmtMin(d.minutos_trabalhados), h(d.minutos_trabalhados),
-      d._juntos || 'sozinho', d.servico, STATUS[d.status]]),
-    ['TOTAL','','','','','', fmtMin(tot.min), h(tot.min)], [], [`Técnico: ${nome}`], [descreverFiltrosTec(S.tec)]];
-  const resumo = [['Cliente','Dias','Horas (h:mm)','Horas (decimal)'],
-    ...grupos.map(g => [g.nome, g.dias, fmtMin(g.min), h(g.min)]),
-    ['TOTAL', tot.dias, fmtMin(tot.min), h(tot.min)]];
-  const wb = XLSX.utils.book_new();
-  const add = (n, aoa, larg) => { const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = larg.map(w => ({ wch:w })); XLSX.utils.book_append_sheet(wb, ws, n); };
-  add('Dia a dia', dia, [11,5,24,7,7,12,12,14,24,50,11]);
-  add('Por cliente', resumo, [28,7,13,14]);
-  XLSX.writeFile(wb, `horarios-${nomeArquivo(nome)}-${hoje()}.xlsx`);
-}
-
-async function pdfTecnico(nome, { rows, grupos, tot, porDia, qtdDia }){
-  toast('Gerando PDF…');
-  const P = await novoPdf(`Horários - ${nome}`);
-  P.titulo(`Horários - ${nome}`, `${descreverFiltrosTec(S.tec)}\nEmitido em ${new Date().toLocaleString('pt-BR', { dateStyle:'short', timeStyle:'short' })}`);
-  P.secao('Resumo por cliente');
-  P.tabela({
-    head: [['Cliente', { content:'Dias', styles:dir }, { content:'Horas', styles:dir }]],
-    body: grupos.map(g => [g.nome, { content:String(g.dias), styles:dir }, { content:fmtMin(g.min), styles:dir }]),
-    foot: [['Total', { content:String(tot.dias), styles:dir }, { content:fmtMin(tot.min), styles:dir }]],
-  });
-  P.secao('Dia a dia');
-  const body = [];
-  rows.forEach((d, i) => {
-    body.push([`${fmtData(d.data)} ${diaSem(d.data)}`, d.cliente_nome, `${hhmm(d.hora_inicio)}-${hhmm(d.hora_fim)}`,
-      d.intervalo_inicio ? `${hhmm(d.intervalo_inicio)}-${hhmm(d.intervalo_fim)}` : '-', { content:fmtMin(d.minutos_trabalhados), styles:dir }, d._juntos || 'sozinho']);
-    const prox = rows[i+1];
-    if (qtdDia.get(d.data) > 1 && (!prox || prox.data !== d.data))
-      body.push([{ content:`Total do dia ${fmtData(d.data)}`, colSpan:4, styles:{ fontStyle:'bold', fillColor:[244,244,244] } },
-        { content:fmtMin(porDia.get(d.data)), styles:{ ...dir, fontStyle:'bold', fillColor:[244,244,244] } }, { content:'', styles:{ fillColor:[244,244,244] } }]);
-  });
-  P.tabela({
-    head: [['Data', 'Cliente', 'Horário', 'Intervalo', { content:'Horas', styles:dir }, 'Junto com']],
-    body,
-    foot: [[{ content:'Total', colSpan:4 }, { content:fmtMin(tot.min), styles:dir }, '']],
-    columnStyles: { 0:{ cellWidth:22 }, 2:{ cellWidth:22 }, 3:{ cellWidth:22 }, 4:{ cellWidth:15 }, 5:{ cellWidth:38 } },
-  });
-  P.salvar(`Horarios_${nome}_${fmtData(hoje())}`);
 }
 
 /* ================== CADASTROS ================== */
